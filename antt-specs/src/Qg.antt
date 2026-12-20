@@ -1,0 +1,33 @@
+-- Starter mathematical specification for DType::QG LSB-first bit unpacking.
+-- To be checked with `antt check --no-cache src` on Linux x86-64 / GitHub Actions.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use two-pow-pos
+from native.List use get_or, length
+from native.Nat use mod-lt
+from std.List use List, []
+from std.Path use ◌≡◌
+
+-- Number of payload bytes needed to store `group` codes of `bits` width (1 <= bits <= 4).
+abbrev pub qg_payload_bytes : ℕ → ℕ → ℕ
+qg_payload_bytes group bits = (group * bits + 7) / 8
+
+-- Extract the i-th LSB-first code of width `bits` from a byte list `bytes`.
+abbrev pub extract_code : List ℕ → ℕ → ℕ → ℕ
+extract_code bytes bits i =
+  let bit_off : ℕ = i * bits in
+  let byte_idx : ℕ = bit_off / 8 in
+  let shift : ℕ = bit_off % 8 in
+  let b0 : ℕ = get_or bytes byte_idx 0 in
+  let b1 : ℕ = get_or bytes (suc byte_idx) 0 in
+  ((b0 + 256 * b1) / 2 ^ shift) % 2 ^ bits
+
+-- Every extracted code fits strictly below 2 ^ bits.
+pub extract_code_bound : (bytes : List ℕ) (bits i : ℕ) → extract_code bytes bits i < 2 ^ bits
+extract_code_bound bytes bits i =
+  let bit_off : ℕ = i * bits in
+  let byte_idx : ℕ = bit_off / 8 in
+  let shift : ℕ = bit_off % 8 in
+  let b0 : ℕ = get_or bytes byte_idx 0 in
+  let b1 : ℕ = get_or bytes (suc byte_idx) 0 in
+  mod-lt ((b0 + 256 * b1) / 2 ^ shift) (two-pow-pos bits)

@@ -1,0 +1,24 @@
+-- Starter mathematical specification for Cautreo-RT fixed-RAM MoE pager invariants.
+-- To be checked with `antt check --no-cache src` on Linux x86-64 / GitHub Actions.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from native.List use length
+from std.List use List, Mem, [], not-mem-nil
+from std.Logic use ¬
+
+-- Hard residency cap invariant: resident unit count never exceeds MAX_SLOTS (`cap`).
+abbrev pub CacheInvariant : (cap : ℕ) (resident : List ℕ) → Type 0
+CacheInvariant cap resident = length resident ≤ cap
+
+-- Eviction validity predicate (optimality of EMA/LRU heat scores is intentionally outside the proof).
+-- Every victim must be currently resident, never in `protect`, and count <= `need`.
+abbrev pub ValidEviction : (resident protect victims : List ℕ) (need : ℕ) → Type 0
+ValidEviction resident protect victims need =
+  (length victims ≤ need) ×
+  ((id : ℕ) → Mem id victims → (Mem id resident) × (¬ Mem id protect))
+
+-- Sanity lemma: evicting nothing is always valid for any resident/protect lists.
+pub empty_eviction_valid :
+  (resident protect : List ℕ) (need : ℕ) → ValidEviction resident protect [] need
+empty_eviction_valid resident protect need =
+  (omega, λ id m. absurd (not-mem-nil m))

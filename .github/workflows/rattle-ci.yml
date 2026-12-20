@@ -1,0 +1,62 @@
+name: rattle-ci
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Bazel target to build or check (e.g. //crates/cautreo-rt-spec)"
+        required: false
+        default: "//crates/cautreo-rt-spec"
+      run_dev:
+        description: "Run .dev incremental checker instead of full build"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  rattle-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: cautreo-rt
+
+      - name: Checkout anthropics/rattle (pinned commit)
+        uses: actions/checkout@v4
+        with:
+          repository: anthropics/rattle
+          ref: 3237c1496
+          path: rattle
+
+      - name: Install system deps & Bazelisk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc g++ curl python3
+          curl -fsSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 -o /tmp/bazel
+          sudo install -m 0755 /tmp/bazel /usr/local/bin/bazel
+
+      - name: Verify Bazel version
+        working-directory: cautreo-rt
+        run: bazel --version
+
+      - name: Restore Rattle bootstrap binary cache (if previously uploaded)
+        uses: actions/cache@v4
+        with:
+          path: |
+            rattle/rattle/build
+            ~/.cache/bazel
+          key: rattle-build-3237c1496-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Verify target (requires pre-bootstrapped rattle/rattle/build/rattle)
+        working-directory: cautreo-rt
+        run: |
+          if [ ! -f ../rattle/rattle/build/rattle ]; then
+            echo "::error::Missing ../rattle/rattle/build/rattle. Bootstrap once on a 32 GiB Linux host and seed the cache before running full Rattle builds on ubuntu-latest (16 GiB RAM)."
+            exit 1
+          fi
+          if [ "${{ inputs.run_dev }}" = "true" ]; then
+            bazel run "${{ inputs.target }}.dev"
+          else
+            bazel build "${{ inputs.target }}"
+          fi

@@ -1,0 +1,2 @@
+# Inherit Rattle workspace Bazel settings if present.
+try-import %workspace%/../rattle/rattle/user.bazelrc

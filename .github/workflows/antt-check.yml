@@ -1,0 +1,52 @@
+name: antt-check
+
+on:
+  push:
+    paths:
+      - "antt-specs/**"
+      - "tools/make_ctrt_fixture.py"
+      - ".github/workflows/antt-check.yml"
+  pull_request:
+    paths:
+      - "antt-specs/**"
+      - "tools/make_ctrt_fixture.py"
+  workflow_dispatch:
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify CTRT-v1 fixture generator
+        run: python3 tools/make_ctrt_fixture.py --self-test
+
+  antt-specs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: cautreo-rt
+
+      - name: Checkout anthropics/rattle (pinned commit)
+        uses: actions/checkout@v4
+        with:
+          repository: anthropics/rattle
+          ref: 3237c1496
+          path: rattle
+
+      - name: Cache Cargo & antt build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rattle/antt/target
+          key: antt-linux-3237c1496-${{ hashFiles('rattle/antt/Cargo.lock') }}
+
+      - name: Build antt checker (Linux x86-64)
+        working-directory: rattle/antt
+        run: cargo build --release -p antt
+
+      - name: Verify standalone AnTT specs (no cache, zero holes)
+        working-directory: cautreo-rt/antt-specs
+        run: ../../rattle/antt/target/release/antt check --no-cache src

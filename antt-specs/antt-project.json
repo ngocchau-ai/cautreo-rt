@@ -1,0 +1,8 @@
+{
+  "name": "cautreo_rt_specs",
+  "mounts": {
+    "std": "../../rattle/antt/lib",
+    "native": "../../rattle/antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}

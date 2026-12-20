@@ -1,0 +1,24 @@
+# Bazel & Rattle outputs
+/bazel-*
+/.cache/
+*.verdict.axioms.tmp
+
+# Build & temporary artifacts
+/build/
+/target/
+*.exe
+*.o
+*.a
+
+# Generated fixtures & local benchmark outputs
+/fixtures/*.ctrt
+/fixtures/ctrt-v1/
+/benchmarks/raw/
+
+# Internal agent state & handoff (keep local only)
+/.agent/
+/HANDOFF_PROMPT.md
+
+# OS / editor
+.DS_Store
+Thumbs.db
