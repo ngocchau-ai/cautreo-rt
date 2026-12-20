@@ -70,7 +70,7 @@ unpack_group_len bytes bits group = unpack_from_len bytes bits 0 group
 abbrev pub dot_nat : List ℕ → List ℕ → ℕ
 dot_nat [] _ = 0
 dot_nat _ [] = 0
-dot_nat (q ∷ qs) (a ∷ as) = q * a + dot_nat qs as
+dot_nat (q ∷ qs) (a ∷ rest_a) = q * a + dot_nat qs rest_a
 
 -- Block size is always at least 4 bytes (scale + zero header).
 pub qg_block_bytes_ge_4 : (group bits : ℕ) → 4 ≤ qg_block_bytes group bits

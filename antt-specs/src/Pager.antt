@@ -32,13 +32,13 @@ valid_eviction_bound v = v.0
 pub valid_eviction_resident :
   {resident protect victims : List ℕ} {need id : ℕ} →
   ValidEviction resident protect victims need → Mem id victims → Mem id resident
-valid_eviction_resident v m = (v.1 id m).0
+valid_eviction_resident {id = id} v m = (v.1 id m).0
 
 -- No protected unit is ever evicted.
 pub valid_eviction_not_protected :
   {resident protect victims : List ℕ} {need id : ℕ} →
   ValidEviction resident protect victims need → Mem id victims → ¬ Mem id protect
-valid_eviction_not_protected v m = (v.1 id m).1
+valid_eviction_not_protected {id = id} v m = (v.1 id m).1
 
 -- Replacing `evicted` resident slots with at most `evicted` newly loaded slots preserves the cap.
 pub refill_preserves_cap :
