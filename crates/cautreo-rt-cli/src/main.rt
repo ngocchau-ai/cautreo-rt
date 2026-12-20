@@ -1,0 +1,59 @@
+#![targets("x86_64-linux")]
+// Thin CLI entry point for Cautreo-RT (M3).
+// Delegates parsing, paging, quantization, and inference logic to verified library crates.
+
+use cautreo_rt_engine::EngineConfig;
+use cautreo_rt_format::{parse_header, parse_tensor_entry, ENTRY_SIZE, HEADER_SIZE};
+
+#[unconfined]
+#[partial]
+fn main() {
+    let args = std::env::args();
+    if args.len() < 2 {
+        println!("usage: cautreo-rt-cli <model.ctrt> [--info]");
+        return;
+    }
+    let path = &args[1];
+    let file_bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(_) => {
+            println!("error: failed to read CTRT-v1 file");
+            return;
+        }
+    };
+    let file_len = file_bytes.len() as u64;
+    let hdr = match parse_header(&file_bytes, file_len) {
+        Some(h) => h,
+        None => {
+            println!("error: invalid CTRT-v1 header");
+            return;
+        }
+    };
+    let mut i: usize = 0;
+    let n_tensors = hdr.n_tensors as usize;
+    while i < n_tensors {
+        let off = HEADER_SIZE + i * ENTRY_SIZE;
+        match parse_tensor_entry(&file_bytes, off, &hdr, file_len) {
+            Some(_) => {}
+            None => {
+                println!("error: invalid CTRT-v1 tensor entry");
+                return;
+            }
+        }
+        i = i + 1;
+    }
+    let cfg = EngineConfig::from_header(&hdr);
+    println!(
+        "CTRT-v1 OK: layers={} experts={} top_k={} hidden={} ffn={} heads={}/{} head_dim={} shared_expert={} tensors={}",
+        cfg.n_layers,
+        cfg.n_experts,
+        cfg.top_k,
+        cfg.hidden_dim,
+        cfg.ffn_dim,
+        cfg.n_heads,
+        cfg.n_kv_heads,
+        cfg.head_dim,
+        cfg.has_shared_expert,
+        n_tensors,
+    );
+}

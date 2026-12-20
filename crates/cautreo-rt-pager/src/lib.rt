@@ -1,0 +1,181 @@
+#![targets("x86_64-linux")]
+// Cautreo-RT fixed-RAM MoE expert pager (M2).
+// Pure eviction heuristic (pick_victims) + bounded Slot pool designed for
+// std::fs::logged::Logged::read_at — ZERO mmap, ZERO io_uring, ZERO FFI.
+
+use cautreo_rt_format::TensorMeta;
+
+pub const MAX_SLOTS: usize = 64;
+
+#[total]
+fn contains_u32(xs: &[u32], len: usize, needle: u32) -> bool
+    requires { len <= length xs.now }
+{
+    let mut i: usize = 0;
+    'scan: while i < len {
+        if xs[i] == needle {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+/// Pure eviction policy: selects up to `need` lowest-score resident IDs that are
+/// not in `protect` and not already emitted in `out`.
+/// Optimality of `scores` is intentionally outside the proof contract.
+#[total]
+pub fn pick_victims(
+    resident: &[u32],
+    scores: &[u64],
+    need: usize,
+    protect: &[u32],
+    out: &mut [u32],
+) -> usize
+    requires {
+        length scores.now >= length resident.now,
+    }
+    ensures {
+        result <= need,
+        result <= length out.new,
+    }
+{
+    let n = resident.len();
+    let max_out = if need < out.len() { need } else { out.len() };
+    let mut emitted: usize = 0;
+
+    'pick: while emitted < max_out {
+        let mut found = false;
+        let mut best_id: u32 = 0;
+        let mut best_score: u64 = 0;
+
+        let mut i: usize = 0;
+        'cand: while i < n {
+            let id = resident[i];
+            let is_protected = contains_u32(protect, protect.len(), id);
+            let already_picked = contains_u32(out, emitted, id);
+            if !is_protected && !already_picked {
+                let s = scores[i];
+                if !found || s < best_score {
+                    found = true;
+                    best_id = id;
+                    best_score = s;
+                }
+            }
+            i = i + 1;
+        }
+
+        if !found {
+            break;
+        }
+        out[emitted] = best_id;
+        emitted = emitted + 1;
+    }
+
+    emitted
+}
+
+#[derive(Drop)]
+pub struct ExpertSlot {
+    pub occupied: bool,
+    pub unit_id: u32,
+    pub heat: u64,
+    pub offset: u64,
+    pub byte_len: u64,
+    pub buf: Vec<u8>,
+}
+
+/// Bounded fixed-capacity expert cache enforcing `resident_count <= max_slots`.
+/// Expert payloads are populated strictly via positional `read_at` calls.
+#[derive(Drop)]
+pub struct ExpertCache {
+    pub max_slots: usize,
+    pub slot_bytes: usize,
+    pub resident_count: usize,
+    pub tick: u64,
+    pub slots: Vec<ExpertSlot>,
+}
+
+impl ExpertCache {
+    #[total]
+    pub fn new(max_slots: usize, slot_bytes: usize) -> ExpertCache
+        requires { max_slots <= MAX_SLOTS }
+    {
+        let mut slots: Vec<ExpertSlot> = Vec::new();
+        let mut i: usize = 0;
+        'init: while i < max_slots {
+            slots.push(ExpertSlot {
+                occupied: false,
+                unit_id: 0,
+                heat: 0,
+                offset: 0,
+                byte_len: 0,
+                buf: Vec::new(),
+            });
+            i = i + 1;
+        }
+        ExpertCache {
+            max_slots,
+            slot_bytes,
+            resident_count: 0,
+            tick: 0,
+            slots,
+        }
+    }
+
+    #[total]
+    pub fn find_slot(&self, unit_id: u32) -> Option<usize> {
+        let mut i: usize = 0;
+        'find: while i < self.slots.len() {
+            if self.slots[i].occupied && self.slots[i].unit_id == unit_id {
+                return Some(i);
+            }
+            i = i + 1;
+        }
+        None
+    }
+
+    #[total]
+    pub fn evict_by_id(&mut self, unit_id: u32) -> bool {
+        let mut i: usize = 0;
+        'evict: while i < self.slots.len() {
+            if self.slots[i].occupied && self.slots[i].unit_id == unit_id {
+                self.slots[i].occupied = false;
+                if self.resident_count > 0 {
+                    self.resident_count = self.resident_count - 1;
+                }
+                return true;
+            }
+            i = i + 1;
+        }
+        false
+    }
+
+    /// Install expert bytes loaded from `[meta.offset .. meta.offset + meta.byte_len]`
+    /// into a free slot (never exceeding `max_slots`).
+    #[total]
+    pub fn install_slot(&mut self, meta: &TensorMeta, bytes: Vec<u8>) -> Option<usize> {
+        if (bytes.len() as u64) != meta.byte_len || bytes.len() > self.slot_bytes {
+            return None;
+        }
+        if self.resident_count >= self.max_slots {
+            return None;
+        }
+        let mut i: usize = 0;
+        'free: while i < self.slots.len() {
+            if !self.slots[i].occupied {
+                self.tick = self.tick + 1;
+                self.slots[i].occupied = true;
+                self.slots[i].unit_id = meta.id;
+                self.slots[i].heat = self.tick;
+                self.slots[i].offset = meta.offset;
+                self.slots[i].byte_len = meta.byte_len;
+                self.slots[i].buf = bytes;
+                self.resident_count = self.resident_count + 1;
+                return Some(i);
+            }
+            i = i + 1;
+        }
+        None
+    }
+}

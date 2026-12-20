@@ -1,0 +1,211 @@
+#![targets("x86_64-linux")]
+// Cautreo-RT binary container parser for CTRT-v1 (M2).
+// Exact layout matches docs/SPEC.md §3.2: 72-byte header, 36-byte tensor entries.
+// Total, overflow-proof, zero FFI, zero mmap.
+
+pub const HEADER_SIZE: usize = 72;
+pub const ENTRY_SIZE: usize = 36;
+
+pub const DTYPE_F32: u32 = 0;
+pub const DTYPE_F16: u32 = 1;
+pub const DTYPE_QG: u32 = 2;
+
+pub const MAX_LAYERS: u32 = 256;
+pub const MAX_EXPERTS: u32 = 1024;
+pub const MAX_TENSORS: u32 = 65536;
+
+#[derive(Drop)]
+pub struct ModelHeader {
+    pub version: u32,
+    pub n_layers: u32,
+    pub n_experts: u32,
+    pub top_k: u32,
+    pub hidden_dim: u32,
+    pub ffn_dim: u32,
+    pub vocab_size: u32,
+    pub group_size: u32,
+    pub n_tensors: u32,
+    pub n_heads: u32,
+    pub n_kv_heads: u32,
+    pub head_dim: u32,
+    pub shared_expert_dim: u32,
+    pub rope_theta_f32: f32,
+    pub rms_eps_f32: f32,
+    pub data_offset: u64,
+}
+
+#[derive(Drop)]
+pub struct TensorMeta {
+    pub id: u32,
+    pub dtype: u32,
+    pub bits: u8,
+    pub rows: u32,
+    pub cols: u32,
+    pub offset: u64,
+    pub byte_len: u64,
+}
+
+#[total]
+fn read_u32_le(buf: &[u8], off: usize) -> u32
+    requires { off + 4 <= length buf.now }
+{
+    let b0 = buf[off] as u32;
+    let b1 = (buf[off + 1] as u32) << 8;
+    let b2 = (buf[off + 2] as u32) << 16;
+    let b3 = (buf[off + 3] as u32) << 24;
+    b0 | b1 | b2 | b3
+}
+
+#[total]
+fn read_u64_le(buf: &[u8], off: usize) -> u64
+    requires { off + 8 <= length buf.now }
+{
+    let lo = read_u32_le(buf, off) as u64;
+    let hi = read_u32_le(buf, off + 4) as u64;
+    lo | (hi << 32)
+}
+
+#[total]
+fn is_valid_group_size(g: u32) -> bool {
+    g == 32 || g == 64 || g == 128
+}
+
+#[total]
+fn expected_byte_len(dtype: u32, bits: u8, rows: u32, cols: u32, group_size: u32) -> Option<u64> {
+    let r = rows as u64;
+    let c = cols as u64;
+    if dtype == DTYPE_F32 {
+        r.checked_mul(c).and_then(|n| n.checked_mul(4))
+    } else if dtype == DTYPE_F16 {
+        r.checked_mul(c).and_then(|n| n.checked_mul(2))
+    } else if dtype == DTYPE_QG {
+        if bits < 1 || bits > 4 || group_size == 0 || cols % group_size != 0 {
+            return None;
+        }
+        let g = group_size as u64;
+        let blocks = c / g;
+        let payload = (g * (bits as u64) + 7) / 8;
+        let blk = 4 + payload;
+        r.checked_mul(blocks).and_then(|n| n.checked_mul(blk))
+    } else {
+        None
+    }
+}
+
+/// Parse and validate a 72-byte CTRT-v1 header against `file_len`.
+#[total]
+pub fn parse_header(buf: &[u8], file_len: u64) -> Option<ModelHeader> {
+    if buf.len() < HEADER_SIZE {
+        return None;
+    }
+    if buf[0] != b'C' || buf[1] != b'T' || buf[2] != b'R' || buf[3] != b'T' {
+        return None;
+    }
+    let version = read_u32_le(buf, 4);
+    let n_layers = read_u32_le(buf, 8);
+    let n_experts = read_u32_le(buf, 12);
+    let top_k = read_u32_le(buf, 16);
+    let hidden_dim = read_u32_le(buf, 20);
+    let ffn_dim = read_u32_le(buf, 24);
+    let vocab_size = read_u32_le(buf, 28);
+    let group_size = read_u32_le(buf, 32);
+    let n_tensors = read_u32_le(buf, 36);
+    let n_heads = read_u32_le(buf, 40);
+    let n_kv_heads = read_u32_le(buf, 44);
+    let head_dim = read_u32_le(buf, 48);
+    let shared_expert_dim = read_u32_le(buf, 52);
+    let rope_theta_f32 = f32::from_bits(read_u32_le(buf, 56));
+    let rms_eps_f32 = f32::from_bits(read_u32_le(buf, 60));
+    let data_offset = read_u64_le(buf, 64);
+
+    if version != 1 { return None; }
+    if n_layers < 1 || n_layers > MAX_LAYERS { return None; }
+    if n_experts < 1 || n_experts > MAX_EXPERTS { return None; }
+    if top_k < 1 || top_k > n_experts { return None; }
+    if !is_valid_group_size(group_size) { return None; }
+    if hidden_dim == 0 || hidden_dim % group_size != 0 { return None; }
+    if ffn_dim == 0 || ffn_dim % group_size != 0 { return None; }
+    if vocab_size == 0 { return None; }
+    if n_tensors > MAX_TENSORS { return None; }
+    if n_heads == 0 || n_kv_heads < 1 || n_kv_heads > n_heads || n_heads % n_kv_heads != 0 {
+        return None;
+    }
+    if head_dim == 0 || head_dim % 2 != 0 { return None; }
+    if shared_expert_dim != 0 && shared_expert_dim % group_size != 0 { return None; }
+    if !(rope_theta_f32.is_finite() && rope_theta_f32 > 0.0) { return None; }
+    if !(rms_eps_f32.is_finite() && rms_eps_f32 > 0.0) { return None; }
+
+    let table_end = (HEADER_SIZE as u64) + (n_tensors as u64) * (ENTRY_SIZE as u64);
+    if data_offset < table_end || data_offset > file_len {
+        return None;
+    }
+
+    Some(ModelHeader {
+        version,
+        n_layers,
+        n_experts,
+        top_k,
+        hidden_dim,
+        ffn_dim,
+        vocab_size,
+        group_size,
+        n_tensors,
+        n_heads,
+        n_kv_heads,
+        head_dim,
+        shared_expert_dim,
+        rope_theta_f32,
+        rms_eps_f32,
+        data_offset,
+    })
+}
+
+/// Parse and validate one 36-byte CTRT-v1 tensor table entry at `offset`.
+#[total]
+pub fn parse_tensor_entry(
+    buf: &[u8],
+    offset: usize,
+    hdr: &ModelHeader,
+    file_len: u64,
+) -> Option<TensorMeta> {
+    if offset > buf.len() || buf.len() - offset < ENTRY_SIZE {
+        return None;
+    }
+    let id = read_u32_le(buf, offset);
+    let dtype = read_u32_le(buf, offset + 4);
+    let bits = buf[offset + 8];
+    let rows = read_u32_le(buf, offset + 12);
+    let cols = read_u32_le(buf, offset + 16);
+    let data_off = read_u64_le(buf, offset + 20);
+    let byte_len = read_u64_le(buf, offset + 28);
+
+    if dtype == DTYPE_QG {
+        if bits < 1 || bits > 4 { return None; }
+    } else if dtype == DTYPE_F32 || dtype == DTYPE_F16 {
+        if bits != 0 { return None; }
+    } else {
+        return None;
+    }
+
+    if data_off < hdr.data_offset || data_off > file_len || byte_len > file_len - data_off {
+        return None;
+    }
+
+    let expected = match expected_byte_len(dtype, bits, rows, cols, hdr.group_size) {
+        Some(v) => v,
+        None => return None,
+    };
+    if byte_len != expected {
+        return None;
+    }
+
+    Some(TensorMeta {
+        id,
+        dtype,
+        bits,
+        rows,
+        cols,
+        offset: data_off,
+        byte_len,
+    })
+}

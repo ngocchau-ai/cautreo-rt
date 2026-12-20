@@ -1,0 +1,31 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# Default verified release target (0 axioms, full proofs).
+rattle_binary(
+    name = "cautreo-rt-cli",
+    o3 = True,
+    deps = [
+        "//crates/cautreo-rt-engine",
+        "//crates/cautreo-rt-format",
+        "//crates/cautreo-rt-pager",
+        "//crates/cautreo-rt-quant",
+        "@rattle//library/std",
+    ],
+)
+
+# Separate unproved O3 target for fast algorithm iteration & benchmarking only.
+rattle_binary(
+    name = "cautreo-rt-cli_bench",
+    o3 = True,
+    proved = False,
+    whole_program = True,
+    deps = [
+        "//crates/cautreo-rt-engine",
+        "//crates/cautreo-rt-format",
+        "//crates/cautreo-rt-pager",
+        "//crates/cautreo-rt-quant",
+        "@rattle//library/std",
+    ],
+)

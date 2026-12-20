@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "cautreo-rt-pager",
+    deps = [
+        "//crates/cautreo-rt-format",
+        "//crates/cautreo-rt-spec",
+        "@rattle//library/std",
+    ],
+)

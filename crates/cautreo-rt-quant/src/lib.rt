@@ -1,0 +1,118 @@
+#![targets("x86_64-linux")]
+// Cautreo-RT quantization crate (M1).
+// Implements DType::QG LSB-first unpacking (1/2/3/4-bit) and exact i32 dot/GEMV.
+// Zero FFI, zero unsafe, <= 1,000 LoC.
+
+/// Number of packed payload bytes for `group` codes of width `bits` (1 <= bits <= 4).
+#[total]
+pub fn qg_payload_bytes(group: usize, bits: u8) -> usize {
+    let b = bits as usize;
+    (group * b + 7) / 8
+}
+
+/// Total packed byte length of one DType::QG block (2B f16 scale + 2B f16 zero + payload).
+#[total]
+pub fn qg_block_bytes(group: usize, bits: u8) -> usize {
+    4 + qg_payload_bytes(group, bits)
+}
+
+/// Extract the i-th LSB-first code of width `bits` from `src`.
+#[total]
+pub fn extract_code(src: &[u8], bits: u8, i: usize) -> u8 {
+    let b = bits as usize;
+    let bit_off = i * b;
+    let byte_idx = bit_off / 8;
+    let shift = bit_off % 8;
+    let b0 = if byte_idx < src.len() { src[byte_idx] as u16 } else { 0u16 };
+    let b1 = if byte_idx + 1 < src.len() { src[byte_idx + 1] as u16 } else { 0u16 };
+    let word = b0 | (b1 << 8);
+    let mask = ((1u16 << b) - 1u16);
+    ((word >> shift) & mask) as u8
+}
+
+/// Unpack `group` LSB-first codes of width `bits` (1..=4) from `src` into `dst`.
+#[total]
+pub fn unpack_qg_group(src: &[u8], bits: u8, group: usize, dst: &mut [u8])
+    requires {
+        1 <= bits,
+        bits <= 4,
+        group > 0,
+        length src.now >= specs.qg_payload_bytes group bits,
+        length dst.old >= group,
+    }
+    ensures {
+        take group dst.new ≡ specs.unpack_group src.now bits group,
+    }
+{
+    let mut i: usize = 0;
+    'unpack: while i < group {
+        dst[i] = extract_code(src, bits, i);
+        i = i + 1;
+    }
+}
+
+/// Exact integer dot product of unpacked unsigned codes `codes` (0..=15) and `i8` activations.
+#[total]
+pub fn qg_dot_i32(codes: &[u8], acts: &[i8], len: usize) -> i32
+    requires {
+        length codes.now >= len,
+        length acts.now >= len,
+        len * 15 * 128 < 2 ^ 31,
+    }
+{
+    let mut acc: i32 = 0;
+    let mut i: usize = 0;
+    'dot: while i < len {
+        let q = codes[i] as i32;
+        let a = acts[i] as i32;
+        acc = acc + q * a;
+        i = i + 1;
+    }
+    acc
+}
+
+/// Plain reference row-major quantized GEMV (`out[r] = dot_i32(unpack(row r), acts)`).
+#[total]
+pub fn qg_gemv_i32(
+    src: &[u8],
+    bits: u8,
+    group: usize,
+    rows: usize,
+    cols: usize,
+    acts: &[i8],
+    out: &mut [i32],
+    scratch: &mut [u8],
+)
+    requires {
+        1 <= bits,
+        bits <= 4,
+        group > 0,
+        cols % group == 0,
+        length acts.now >= cols,
+        length out.old >= rows,
+        length scratch.old >= group,
+        cols * 15 * 128 < 2 ^ 31,
+    }
+{
+    let blocks_per_row = cols / group;
+    let blk_bytes = qg_block_bytes(group, bits);
+    let row_bytes = blocks_per_row * blk_bytes;
+
+    let mut r: usize = 0;
+    'rows: while r < rows {
+        let mut acc: i32 = 0;
+        let row_base = r * row_bytes;
+        let mut blk: usize = 0;
+        'blocks: while blk < blocks_per_row {
+            let payload_off = row_base + blk * blk_bytes + 4;
+            let payload = &src[payload_off .. payload_off + blk_bytes - 4];
+            unpack_qg_group(payload, bits, group, scratch);
+            let act_off = blk * group;
+            let partial = qg_dot_i32(scratch, &acts[act_off .. act_off + group], group);
+            acc = acc + partial;
+            blk = blk + 1;
+        }
+        out[r] = acc;
+        r = r + 1;
+    }
+}

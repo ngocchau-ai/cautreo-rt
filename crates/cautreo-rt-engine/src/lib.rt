@@ -1,0 +1,293 @@
+#![targets("x86_64-linux")]
+// Cautreo-RT minimal MoE/Transformer inference engine (M3).
+// Supports Qwen4-35B-A3B architectural features: RMSNorm, GQA, RoPE, Softmax,
+// SwiGLU, routed Top-K experts, optional shared expert, and bounded KvCache.
+// Tier 1: index/bound/capacity safety. Tier 2: panic-free float ops.
+
+use cautreo_rt_format::ModelHeader;
+
+/// Bounded KV cache with explicit `len <= max_seq_len` invariant.
+#[derive(Drop)]
+pub struct KvCache {
+    pub n_layers: usize,
+    pub n_kv_heads: usize,
+    pub head_dim: usize,
+    pub max_seq_len: usize,
+    pub len: usize,
+    pub k_buf: Vec<f32>,
+    pub v_buf: Vec<f32>,
+}
+
+impl KvCache {
+    #[total]
+    pub fn new(n_layers: usize, n_kv_heads: usize, head_dim: usize, max_seq_len: usize) -> Option<KvCache> {
+        let per_layer = n_kv_heads.checked_mul(head_dim)?.checked_mul(max_seq_len)?;
+        let total = n_layers.checked_mul(per_layer)?;
+        let mut k_buf: Vec<f32> = Vec::new();
+        let mut v_buf: Vec<f32> = Vec::new();
+        let mut i: usize = 0;
+        'alloc: while i < total {
+            k_buf.push(0.0);
+            v_buf.push(0.0);
+            i = i + 1;
+        }
+        Some(KvCache {
+            n_layers,
+            n_kv_heads,
+            head_dim,
+            max_seq_len,
+            len: 0,
+            k_buf,
+            v_buf,
+        })
+    }
+
+    #[total]
+    pub fn slot_offset(&self, layer: usize, kv_head: usize, pos: usize) -> Option<usize> {
+        if layer >= self.n_layers || kv_head >= self.n_kv_heads || pos >= self.max_seq_len {
+            return None;
+        }
+        let layer_stride = self.n_kv_heads * self.max_seq_len * self.head_dim;
+        let head_stride = self.max_seq_len * self.head_dim;
+        Some(layer * layer_stride + kv_head * head_stride + pos * self.head_dim)
+    }
+
+    #[total]
+    pub fn write_kv(&mut self, layer: usize, kv_head: usize, pos: usize, k: &[f32], v: &[f32]) -> bool {
+        if k.len() != self.head_dim || v.len() != self.head_dim {
+            return false;
+        }
+        let base = match self.slot_offset(layer, kv_head, pos) {
+            Some(off) => off,
+            None => return false,
+        };
+        let mut d: usize = 0;
+        'copy: while d < self.head_dim {
+            self.k_buf[base + d] = k[d];
+            self.v_buf[base + d] = v[d];
+            d = d + 1;
+        }
+        if pos + 1 > self.len {
+            self.len = pos + 1;
+        }
+        true
+    }
+}
+
+/// Map a query head index to its shared KV head index (GQA).
+#[total]
+pub fn gqa_kv_head(q_head: usize, n_heads: usize, n_kv_heads: usize) -> usize
+    requires {
+        n_kv_heads > 0,
+        n_heads >= n_kv_heads,
+        n_heads % n_kv_heads == 0,
+        q_head < n_heads,
+    }
+{
+    let group = n_heads / n_kv_heads;
+    q_head / group
+}
+
+/// RMSNorm: `out[i] = x[i] * weight[i] / sqrt(mean(x^2) + eps)`.
+#[never_panics]
+pub fn rms_norm(x: &[f32], weight: &[f32], eps: f32, out: &mut [f32]) -> bool {
+    let n = x.len();
+    if n == 0 || weight.len() != n || out.len() != n || !(eps > 0.0) {
+        return false;
+    }
+    let mut ss: f32 = 0.0;
+    let mut i: usize = 0;
+    'sum: while i < n {
+        let v = x[i];
+        ss = ss + v * v;
+        i = i + 1;
+    }
+    let inv_rms = 1.0 / ((ss / (n as f32)) + eps).sqrt();
+    let mut j: usize = 0;
+    'norm: while j < n {
+        out[j] = x[j] * weight[j] * inv_rms;
+        j = j + 1;
+    }
+    true
+}
+
+/// Apply rotary position embedding (RoPE) in-place on even pairs of `vec`.
+#[never_panics]
+pub fn rope_apply(vec: &mut [f32], head_dim: usize, pos: usize, rope_theta: f32) -> bool {
+    if head_dim == 0 || head_dim % 2 != 0 || vec.len() < head_dim || !(rope_theta > 0.0) {
+        return false;
+    }
+    let p = pos as f32;
+    let hd = head_dim as f32;
+    let mut i: usize = 0;
+    'rope: while i < head_dim {
+        let freq = 1.0 / rope_theta.powf((i as f32) / hd);
+        let angle = p * freq;
+        let c = angle.cos();
+        let s = angle.sin();
+        let x0 = vec[i];
+        let x1 = vec[i + 1];
+        vec[i] = x0 * c - x1 * s;
+        vec[i + 1] = x0 * s + x1 * c;
+        i = i + 2;
+    }
+    true
+}
+
+/// Numerically stable in-place softmax over `xs`.
+#[never_panics]
+pub fn softmax_inplace(xs: &mut [f32]) -> bool {
+    let n = xs.len();
+    if n == 0 {
+        return false;
+    }
+    let mut max_v = xs[0];
+    let mut i: usize = 1;
+    'max: while i < n {
+        if xs[i] > max_v {
+            max_v = xs[i];
+        }
+        i = i + 1;
+    }
+    let mut sum: f32 = 0.0;
+    let mut j: usize = 0;
+    'exp: while j < n {
+        let e = (xs[j] - max_v).exp();
+        xs[j] = e;
+        sum = sum + e;
+        j = j + 1;
+    }
+    if !(sum > 0.0) {
+        return false;
+    }
+    let mut k: usize = 0;
+    'div: while k < n {
+        xs[k] = xs[k] / sum;
+        k = k + 1;
+    }
+    true
+}
+
+/// SwiGLU activation: `out[i] = (gate[i] * sigmoid(gate[i])) * up[i]`.
+#[never_panics]
+pub fn swiglu(gate: &[f32], up: &[f32], out: &mut [f32]) -> bool {
+    let n = gate.len();
+    if up.len() != n || out.len() != n {
+        return false;
+    }
+    let mut i: usize = 0;
+    'act: while i < n {
+        let g = gate[i];
+        let silu = g / (1.0 + (-g).exp());
+        out[i] = silu * up[i];
+        i = i + 1;
+    }
+    true
+}
+
+/// Greedy MoE Top-K router: picks `top_k` distinct expert indices with highest logits.
+#[total]
+pub fn router_top_k(
+    logits: &[f32],
+    top_k: usize,
+    out_ids: &mut [u32],
+    out_weights: &mut [f32],
+) -> usize {
+    let n = logits.len();
+    let k = if top_k < n { top_k } else { n };
+    let k = if k < out_ids.len() { k } else { out_ids.len() };
+    let k = if k < out_weights.len() { k } else { out_weights.len() };
+
+    let mut chosen: usize = 0;
+    'topk: while chosen < k {
+        let mut found = false;
+        let mut best_idx: usize = 0;
+        let mut best_val: f32 = 0.0;
+
+        let mut e: usize = 0;
+        'scan: while e < n {
+            let mut used = false;
+            let mut c: usize = 0;
+            'dup: while c < chosen {
+                if (out_ids[c] as usize) == e {
+                    used = true;
+                    break;
+                }
+                c = c + 1;
+            }
+            if !used {
+                let v = logits[e];
+                if !found || v > best_val {
+                    found = true;
+                    best_idx = e;
+                    best_val = v;
+                }
+            }
+            e = e + 1;
+        }
+
+        if !found {
+            break;
+        }
+        out_ids[chosen] = best_idx as u32;
+        out_weights[chosen] = best_val;
+        chosen = chosen + 1;
+    }
+    chosen
+}
+
+/// Greedy argmax token sampler.
+#[total]
+pub fn argmax(logits: &[f32]) -> Option<usize> {
+    if logits.len() == 0 {
+        return None;
+    }
+    let mut best_idx: usize = 0;
+    let mut best_val = logits[0];
+    let mut i: usize = 1;
+    'scan: while i < logits.len() {
+        if logits[i] > best_val {
+            best_idx = i;
+            best_val = logits[i];
+        }
+        i = i + 1;
+    }
+    Some(best_idx)
+}
+
+/// High-level model runtime configuration derived from a validated CTRT-v1 header.
+#[derive(Drop)]
+pub struct EngineConfig {
+    pub n_layers: usize,
+    pub n_experts: usize,
+    pub top_k: usize,
+    pub hidden_dim: usize,
+    pub ffn_dim: usize,
+    pub vocab_size: usize,
+    pub n_heads: usize,
+    pub n_kv_heads: usize,
+    pub head_dim: usize,
+    pub has_shared_expert: bool,
+    pub rope_theta: f32,
+    pub rms_eps: f32,
+}
+
+impl EngineConfig {
+    #[total]
+    pub fn from_header(hdr: &ModelHeader) -> EngineConfig {
+        EngineConfig {
+            n_layers: hdr.n_layers as usize,
+            n_experts: hdr.n_experts as usize,
+            top_k: hdr.top_k as usize,
+            hidden_dim: hdr.hidden_dim as usize,
+            ffn_dim: hdr.ffn_dim as usize,
+            vocab_size: hdr.vocab_size as usize,
+            n_heads: hdr.n_heads as usize,
+            n_kv_heads: hdr.n_kv_heads as usize,
+            head_dim: hdr.head_dim as usize,
+            has_shared_expert: hdr.shared_expert_dim > 0,
+            rope_theta: hdr.rope_theta_f32,
+            rms_eps: hdr.rms_eps_f32,
+        }
+    }
+}
