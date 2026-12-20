@@ -1,12 +1,11 @@
 -- Starter mathematical specification for DType::QG LSB-first bit unpacking.
 -- To be checked with `antt check --no-cache src` on Linux x86-64 / GitHub Actions.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from native.Bits use two-pow-pos
-from native.List use get_or, length
+from native.List use get_or
 from native.Nat use mod-lt
-from std.List use List, []
-from std.Path use ◌≡◌
+from std.List use List
 
 -- Number of payload bytes needed to store `group` codes of `bits` width (1 <= bits <= 4).
 abbrev pub qg_payload_bytes : ℕ → ℕ → ℕ

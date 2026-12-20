@@ -4,7 +4,6 @@
 from Prim.Native.Nat use ℕ, ◌≤◌
 from native.List use length
 from std.List use List, Mem, [], not-mem-nil
-from std.Logic use ¬
 
 -- Hard residency cap invariant: resident unit count never exceeds MAX_SLOTS (`cap`).
 abbrev pub CacheInvariant : (cap : ℕ) (resident : List ℕ) → Type 0

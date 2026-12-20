@@ -42,6 +42,7 @@ jobs:
             ~/.cargo/git
             rattle/antt/target
           key: antt-linux-3237c1496-${{ hashFiles('rattle/antt/Cargo.lock') }}
+          save-always: true
 
       - name: Build antt checker (Linux x86-64)
         working-directory: rattle/antt
