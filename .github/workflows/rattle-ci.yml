@@ -26,7 +26,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: anthropics/rattle
-          ref: 3237c1496
+          ref: 3237c1496bb7566637d2bacf51c67d8c984d4e56
           path: rattle
 
       - name: Install system deps & Bazelisk
