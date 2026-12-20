@@ -1,0 +1,3 @@
+#![targets("x86_64-linux")]
+// Pure AnTT specification crate root for Cautreo-RT.
+// Specs live in specs/ (ported from verified antt-specs/src/{Qg,Pager,Ctrt}.antt).

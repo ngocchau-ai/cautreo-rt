@@ -71,7 +71,7 @@ Minimal little-endian container designed for simple, total, overflow-proof parsi
 | `56..60` | `rope_theta_f32` | `f32` LE | Finite positive float (`> 0.0`) |
 | `60..64` | `rms_eps_f32` | `f32` LE | Finite positive float (`> 0.0`) |
 | `64..72` | `data_offset` | `u64` LE | `data_offset >= header_and_table_end`, `data_offset <= file_len` |
-| `72..` | `table` | `n_tensors × 32 B` | Tensor entries: `id: u32`, `dtype: u32`, `bits: u8`, `pad: [u8; 3]`, `rows: u32`, `cols: u32`, `offset: u64`, `byte_len: u64` |
+| `72..` | `table` | `n_tensors × 36 B` | Tensor entries: `id: u32`, `dtype: u32`, `bits: u8`, `pad: [u8; 3]`, `rows: u32`, `cols: u32`, `offset: u64`, `byte_len: u64` |
 
 **Official Target Model Profile (`Qwen4-35B-A3B`):**
 - Real-model validation & 3-way benchmark target (locked 2026-12-20): **`Qwen4-35B-A3B`** exported into `CTRT-v1` (`DType::QG`, hard **4 GiB RAM slot pool** for expert paging via `Logged::read_at`).

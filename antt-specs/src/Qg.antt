@@ -1,15 +1,20 @@
--- Starter mathematical specification for DType::QG LSB-first bit unpacking.
--- To be checked with `antt check --no-cache src` on Linux x86-64 / GitHub Actions.
+-- Formal mathematical specification for DType::QG LSB-first bit unpacking and dot product.
+-- Verified with `antt check --no-cache src` on Linux x86-64 / GitHub Actions.
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
-from native.Bits use two-pow-pos
-from native.List use get_or
-from native.Nat use mod-lt
-from std.List use List
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.List use get_or, length
+from native.Nat use le_trans, mod-lt
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
 
 -- Number of payload bytes needed to store `group` codes of `bits` width (1 <= bits <= 4).
 abbrev pub qg_payload_bytes : ℕ → ℕ → ℕ
 qg_payload_bytes group bits = (group * bits + 7) / 8
+
+-- Total packed bytes for one DType::QG block: 2B f16 scale + 2B f16 zero + payload bytes.
+abbrev pub qg_block_bytes : ℕ → ℕ → ℕ
+qg_block_bytes group bits = 4 + qg_payload_bytes group bits
 
 -- Extract the i-th LSB-first code of width `bits` from a byte list `bytes`.
 abbrev pub extract_code : List ℕ → ℕ → ℕ → ℕ
@@ -30,3 +35,43 @@ extract_code_bound bytes bits i =
   let b0 : ℕ = get_or bytes byte_idx 0 in
   let b1 : ℕ = get_or bytes (suc byte_idx) 0 in
   mod-lt ((b0 + 256 * b1) / 2 ^ shift) (two-pow-pos bits)
+
+-- For valid QG bit widths (bits <= 4), every extracted code is at most 15.
+pub extract_code_le_15 : (bytes : List ℕ) (bits i : ℕ) → bits ≤ 4 → extract_code bytes bits i ≤ 15
+extract_code_le_15 bytes bits i h =
+  let h1 : extract_code bytes bits i < 2 ^ bits = extract_code_bound bytes bits i in
+  let h2 : 2 ^ bits ≤ 2 ^ 4 = two-pow-le-two-pow bits 4 h in
+  let h3 : extract_code bytes bits i < 16 = le_trans h1 h2 in
+  omega
+
+-- Unpack `count` consecutive codes starting at element index `start`.
+abbrev pub unpack_from : List ℕ → ℕ → ℕ → ℕ → List ℕ
+unpack_from _ _ _ zero = []
+unpack_from bytes bits start (suc n) =
+  extract_code bytes bits start ∷ unpack_from bytes bits (suc start) n
+
+-- Unpack a full DType::QG group of `group` codes starting at element 0.
+abbrev pub unpack_group : List ℕ → ℕ → ℕ → List ℕ
+unpack_group bytes bits group = unpack_from bytes bits 0 group
+
+-- `unpack_from` produces exactly `count` elements.
+pub unpack_from_len : (bytes : List ℕ) (bits start count : ℕ) →
+  length (unpack_from bytes bits start count) ≡ count
+unpack_from_len _ _ _ zero = refl
+unpack_from_len bytes bits start (suc n) =
+  omega (unpack_from_len bytes bits (suc start) n)
+
+-- `unpack_group` produces exactly `group` elements.
+pub unpack_group_len : (bytes : List ℕ) (bits group : ℕ) →
+  length (unpack_group bytes bits group) ≡ group
+unpack_group_len bytes bits group = unpack_from_len bytes bits 0 group
+
+-- Exact non-negative integer dot product over unpacked codes and activation magnitudes.
+abbrev pub dot_nat : List ℕ → List ℕ → ℕ
+dot_nat [] _ = 0
+dot_nat _ [] = 0
+dot_nat (q ∷ qs) (a ∷ as) = q * a + dot_nat qs as
+
+-- Block size is always at least 4 bytes (scale + zero header).
+pub qg_block_bytes_ge_4 : (group bits : ℕ) → 4 ≤ qg_block_bytes group bits
+qg_block_bytes_ge_4 group bits = omega

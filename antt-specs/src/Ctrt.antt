@@ -1,0 +1,123 @@
+-- Formal mathematical specification for the CTRT-v1 binary container format.
+-- Matches docs/SPEC.md (72-byte header, 36-byte tensor table entries).
+-- Verified with `antt check --no-cache src` on Linux x86-64 / GitHub Actions.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌≤◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from cautreo_rt_specs.Qg use qg_block_bytes
+
+abbrev pub HEADER_SIZE : ℕ
+HEADER_SIZE = 72
+
+abbrev pub ENTRY_SIZE : ℕ
+ENTRY_SIZE = 36
+
+abbrev pub DTYPE_F32 : ℕ
+DTYPE_F32 = 0
+
+abbrev pub DTYPE_F16 : ℕ
+DTYPE_F16 = 1
+
+abbrev pub DTYPE_QG : ℕ
+DTYPE_QG = 2
+
+abbrev pub MAX_LAYERS : ℕ
+MAX_LAYERS = 256
+
+abbrev pub MAX_EXPERTS : ℕ
+MAX_EXPERTS = 1024
+
+abbrev pub MAX_TENSORS : ℕ
+MAX_TENSORS = 65536
+
+-- Valid QG quantization group size.
+abbrev pub ValidGroupSize : ℕ → Type 0
+ValidGroupSize g = (g ≡ 32) ⊎ (g ≡ 64) ⊎ (g ≡ 128)
+
+-- Valid QG bit width (1..4).
+abbrev pub ValidQgBits : ℕ → Type 0
+ValidQgBits b = (1 ≤ b) × (b ≤ 4)
+
+-- Parsed CTRT-v1 model header (non-float fields checked at Tier 1).
+pub record ModelHeader : Type 0 where
+  version : ℕ
+  n_layers : ℕ
+  n_experts : ℕ
+  top_k : ℕ
+  hidden_dim : ℕ
+  ffn_dim : ℕ
+  vocab_size : ℕ
+  group_size : ℕ
+  n_tensors : ℕ
+  n_heads : ℕ
+  n_kv_heads : ℕ
+  head_dim : ℕ
+  shared_expert_dim : ℕ
+  data_offset : ℕ
+
+-- Parsed CTRT-v1 tensor table entry.
+pub record TensorMeta : Type 0 where
+  id : ℕ
+  dtype : ℕ
+  bits : ℕ
+  rows : ℕ
+  cols : ℕ
+  offset : ℕ
+  byte_len : ℕ
+
+-- Byte offset where the header + tensor table ends.
+abbrev pub table_end : ModelHeader → ℕ
+table_end h = HEADER_SIZE + h.n_tensors * ENTRY_SIZE
+
+-- Expected payload size for a tensor entry given model group_size.
+abbrev pub expected_byte_len : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+expected_byte_len dtype bits rows cols group_size =
+  rows * (cols / group_size) * qg_block_bytes group_size bits
+
+-- Tier-1 header validity predicate (docs/SPEC.md §3.2).
+abbrev pub ValidHeader : ModelHeader → ℕ → Type 0
+ValidHeader h file_len =
+  (h.version ≡ 1) ×
+  (1 ≤ h.n_layers) × (h.n_layers ≤ MAX_LAYERS) ×
+  (1 ≤ h.n_experts) × (h.n_experts ≤ MAX_EXPERTS) ×
+  (1 ≤ h.top_k) × (h.top_k ≤ h.n_experts) ×
+  (ValidGroupSize h.group_size) ×
+  (1 ≤ h.hidden_dim) × (h.hidden_dim % h.group_size ≡ 0) ×
+  (1 ≤ h.ffn_dim) × (h.ffn_dim % h.group_size ≡ 0) ×
+  (1 ≤ h.vocab_size) ×
+  (h.n_tensors ≤ MAX_TENSORS) ×
+  (1 ≤ h.n_heads) ×
+  (1 ≤ h.n_kv_heads) × (h.n_kv_heads ≤ h.n_heads) ×
+  (h.n_heads % h.n_kv_heads ≡ 0) ×
+  (1 ≤ h.head_dim) × (h.head_dim % 2 ≡ 0) ×
+  (table_end h ≤ h.data_offset) ×
+  (h.data_offset ≤ file_len)
+
+-- Tier-1 tensor entry validity predicate (strictly in-bounds, no overflow).
+abbrev pub ValidTensorEntry : TensorMeta → ModelHeader → ℕ → Type 0
+ValidTensorEntry t h file_len =
+  ( ((t.dtype ≡ DTYPE_QG) × ValidQgBits t.bits × (t.cols % h.group_size ≡ 0) ×
+     (t.byte_len ≡ expected_byte_len t.dtype t.bits t.rows t.cols h.group_size))
+    ⊎
+    ((t.dtype ≡ DTYPE_F32) × (t.bits ≡ 0) × (t.byte_len ≡ t.rows * t.cols * 4))
+    ⊎
+    ((t.dtype ≡ DTYPE_F16) × (t.bits ≡ 0) × (t.byte_len ≡ t.rows * t.cols * 2)) ) ×
+  (h.data_offset ≤ t.offset) ×
+  (t.offset + t.byte_len ≤ file_len)
+
+-- Any valid CTRT-v1 header leaves enough room in the file for header + full tensor table.
+pub valid_header_has_table_room : (h : ModelHeader) (file_len : ℕ) →
+  ValidHeader h file_len → table_end h ≤ file_len
+valid_header_has_table_room h file_len vh =
+  let h1 : table_end h ≤ h.data_offset = vh.20 in
+  let h2 : h.data_offset ≤ file_len = vh.21 in
+  omega
+
+-- Any valid header has file_len >= HEADER_SIZE (72 bytes).
+pub valid_header_ge_72 : (h : ModelHeader) (file_len : ℕ) →
+  ValidHeader h file_len → HEADER_SIZE ≤ file_len
+valid_header_ge_72 h file_len vh =
+  let h1 : table_end h ≤ h.data_offset = vh.20 in
+  let h2 : h.data_offset ≤ file_len = vh.21 in
+  omega

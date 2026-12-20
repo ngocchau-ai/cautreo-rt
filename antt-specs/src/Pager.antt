@@ -1,7 +1,7 @@
--- Starter mathematical specification for Cautreo-RT fixed-RAM MoE pager invariants.
--- To be checked with `antt check --no-cache src` on Linux x86-64 / GitHub Actions.
+-- Formal mathematical specification for Cautreo-RT fixed-RAM MoE pager invariants.
+-- Verified with `antt check --no-cache src` on Linux x86-64 / GitHub Actions.
 
-from Prim.Native.Nat use ℕ, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
 from native.List use length
 from std.List use List, Mem, [], not-mem-nil
 
@@ -21,3 +21,30 @@ pub empty_eviction_valid :
   (resident protect : List ℕ) (need : ℕ) → ValidEviction resident protect [] need
 empty_eviction_valid resident protect need =
   (omega, λ id m. absurd (not-mem-nil m))
+
+-- Extract victim count bound from a valid eviction proof.
+pub valid_eviction_bound :
+  {resident protect victims : List ℕ} {need : ℕ} →
+  ValidEviction resident protect victims need → length victims ≤ need
+valid_eviction_bound v = v.0
+
+-- Every evicted unit is guaranteed to have been resident.
+pub valid_eviction_resident :
+  {resident protect victims : List ℕ} {need id : ℕ} →
+  ValidEviction resident protect victims need → Mem id victims → Mem id resident
+valid_eviction_resident v m = (v.1 id m).0
+
+-- No protected unit is ever evicted.
+pub valid_eviction_not_protected :
+  {resident protect victims : List ℕ} {need id : ℕ} →
+  ValidEviction resident protect victims need → Mem id victims → ¬ Mem id protect
+valid_eviction_not_protected v m = (v.1 id m).1
+
+-- Replacing `evicted` resident slots with at most `evicted` newly loaded slots preserves the cap.
+pub refill_preserves_cap :
+  (cur cap evicted loaded : ℕ) →
+  cur ≤ cap →
+  evicted ≤ cur →
+  loaded ≤ evicted →
+  (cur - evicted) + loaded ≤ cap
+refill_preserves_cap cur cap evicted loaded h_cap h_ev h_ld = omega
